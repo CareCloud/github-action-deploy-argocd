@@ -101,11 +101,17 @@ runs:
   using: "composite"
   steps:
     - name: Setup yq
-      uses: dcarbone/install-yq-action@v1.1.0
-      with:
-        version: v4.28.1
-        download-compressed: true
-        force: true
+      # Install yq from its official Docker image instead of a GitHub release download.
+      # GitHub release-asset downloads intermittently fail with '618 jwt:expired' (since 2026-12-01).
+      shell: bash
+      run: |
+        set -euo pipefail
+        id=$(docker create mikefarah/yq:4.28.1)
+        mkdir -p "$RUNNER_TEMP/yq-bin"
+        docker cp "$id:/usr/bin/yq" "$RUNNER_TEMP/yq-bin/yq"
+        docker rm "$id" >/dev/null
+        echo "$RUNNER_TEMP/yq-bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/yq-bin/yq" --version
 
     - name: Setup helmfile
       uses: helmfile/helmfile-action@v2.0.2
