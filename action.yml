@@ -228,6 +228,26 @@ runs:
       shell: bash
       run: echo "HELM_DEBUG_FLAG=--debug" >> $GITHUB_ENV
 
+    - name: Use bundled bedag/raw chart
+      if: ${{ inputs.toolchain == 'helmfile' && inputs.operation == 'deploy' }}
+      shell: bash
+      run: |
+        # bedag/raw 2.0.0 is bundled in this action (charts/raw-2.0.0.tgz, unmodified upstream file).
+        # Point 'chart: bedag/raw' at it so Helm doesn't download it from GitHub releases,
+        # which intermittently fails with '618 jwt:expired'. Only the runner's checkout is changed.
+        set -euo pipefail
+        chart_ref="${{ github.action_path }}/charts/raw-2.0.0.tgz"
+        base_dir="$(dirname "${{ inputs.helm-file-path }}")"
+        files=$(grep -rlE "chart:[[:space:]]*['\"]?bedag/raw['\"]?[[:space:]]*(#.*)?$" "$base_dir" --include='*.yaml' --include='*.yml' --include='*.gotmpl' || true)
+        for f in $files; do
+          if grep -A3 -E "chart:[[:space:]]*['\"]?bedag/raw" "$f" | grep -E "^[[:space:]]*version:" | grep -v -q -E "version:[[:space:]]*['\"]?2\.0\.0['\"]?[[:space:]]*(#.*)?$"; then
+            echo "::warning::$f pins a bedag/raw version other than 2.0.0; leaving it unchanged"
+            continue
+          fi
+          sed -i -E "s#(chart:[[:space:]]*)(['\"]?)bedag/raw(['\"]?)#\1\2${chart_ref}\3#" "$f"
+          echo "Using bundled bedag/raw 2.0.0 in $f"
+        done
+
     - name: Helmfile render
       if: ${{ inputs.toolchain == 'helmfile' && inputs.operation == 'deploy' }}
       shell: bash
