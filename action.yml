@@ -101,17 +101,26 @@ runs:
   using: "composite"
   steps:
     - name: Setup yq
-      uses: dcarbone/install-yq-action@v1.1.0
-      with:
-        version: v4.28.1
-        download-compressed: true
-        force: true
+      # Install yq from its official Docker image instead of a GitHub release download.
+      # GitHub release-asset downloads intermittently fail with '618 jwt:expired' (since 2026-12-01).
+      shell: bash
+      run: |
+        set -euo pipefail
+        id=$(docker create mikefarah/yq:4.28.1)
+        mkdir -p "$RUNNER_TEMP/yq-bin"
+        docker cp "$id:/usr/bin/yq" "$RUNNER_TEMP/yq-bin/yq"
+        docker rm "$id" >/dev/null
+        echo "$RUNNER_TEMP/yq-bin" >> "$GITHUB_PATH"
+        "$RUNNER_TEMP/yq-bin/yq" --version
 
     - name: Setup helmfile
       uses: helmfile/helmfile-action@v2.0.2
       with:
         helmfile-version: v0.157.0 # https://github.com/helmfile/helmfile/releases
         helm-version: v3.18.6  # latest 3.18.x; supports platformHooks
+        # Only `helmfile template` is used, so helm-diff is not needed. Skipping it avoids
+        # a GitHub release download that intermittently fails with '618 jwt:expired'.
+        helm-plugins: ''
       # uses: mamezou-tech/setup-helmfile@v2.0.0
       # if: ${{ inputs.operation == 'deploy' }}
       # with:
@@ -226,16 +235,29 @@ runs:
       if: ${{ inputs.toolchain == 'helmfile' && inputs.operation == 'deploy' }}
       shell: bash
       run: |
-        helmfile --namespace ${{ inputs.namespace }} \
-          ${{ env.HELM_DEBUG_FLAG }} \
-          --environment ${{ inputs.environment }} \
-          --file ${{ inputs.helm-file-path}} \
-          --state-values-file $(pwd)/service.yaml \
-          --state-values-file $(pwd)/platform.yaml \
-          --state-values-file "${{ inputs.helm-values-file }}" \
-          template \
-          --args="${{ steps.arguments.outputs.kube_version }}" \
-          > ${{ steps.config.outputs.tmp }}/manifests/resources.yaml
+        # Retry: remote charts hosted on GitHub releases (e.g. bedag/raw) intermittently
+        # fail to download with '618 jwt:expired'. `helmfile template` only renders, so retrying is safe.
+        max_attempts=5
+        for attempt in $(seq 1 $max_attempts); do
+          if helmfile --namespace ${{ inputs.namespace }} \
+            ${{ env.HELM_DEBUG_FLAG }} \
+            --environment ${{ inputs.environment }} \
+            --file ${{ inputs.helm-file-path}} \
+            --state-values-file $(pwd)/service.yaml \
+            --state-values-file $(pwd)/platform.yaml \
+            --state-values-file "${{ inputs.helm-values-file }}" \
+            template \
+            --args="${{ steps.arguments.outputs.kube_version }}" \
+            > ${{ steps.config.outputs.tmp }}/manifests/resources.yaml; then
+            break
+          fi
+          if [ "$attempt" -eq "$max_attempts" ]; then
+            echo "::error::Helmfile render failed after $max_attempts attempts"
+            exit 1
+          fi
+          echo "::warning::Helmfile render failed (attempt $attempt/$max_attempts), retrying in 15s"
+          sleep 15
+        done
       env:
         IMAGE_NAME: ${{ inputs.image }}
         IMAGE_TAG: ${{ inputs.image-tag }}
